@@ -81,7 +81,7 @@ endif()
 set(Boost_USE_STATIC_LIBS ON)
 set(Boost_USE_STATIC_RUNTIME ON)
 
-find_package(Boost 1.90 CONFIG REQUIRED)
+find_package(Boost REQUIRED)
 
 add_executable(run source/main.cpp)
 target_compile_options(run PRIVATE -O3 -march=native)

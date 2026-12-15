@@ -39,13 +39,6 @@ target_link_libraries(emulator_ring_buffer PRIVATE frame_handler ring_buffer Thr
 target_compile_options(emulator_ring_buffer PRIVATE -O3)
 target_compile_definitions(emulator_ring_buffer PRIVATE BITGET_DATA_FILE="${BITGET_DATA_PATH}")
 
-# Микробенчмарк
-find_package(benchmark REQUIRED)
-add_executable(benchmark bitget_emulator/benchmark.cpp)
-target_link_libraries(benchmark PRIVATE frame_handler benchmark::benchmark_main)
-target_compile_options(benchmark PRIVATE -O3)
-target_compile_definitions(benchmark PRIVATE BITGET_DATA_FILE="${BITGET_DATA_PATH}")
-
 # Тесты.
 include(CTest)
 

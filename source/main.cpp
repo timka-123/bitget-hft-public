@@ -179,7 +179,8 @@ enum class RunStatus {
     if (status == bitget::IoStatus::error) {
       return RunStatus::socket_error;
     }
-    if (status == bitget::IoStatus::interrupted) {
+    if (status == bitget::IoStatus::interrupted ||
+        status == bitget::IoStatus::timeout) {
       continue;
     }
 

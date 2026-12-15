@@ -17,6 +17,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -213,6 +214,37 @@ enum class IoStatus {
   return endpoints;
 }
 
+[[nodiscard]] [[gnu::cold]] inline auto select_fastest_endpoint(
+    std::vector<boost::asio::ip::tcp::endpoint> const& endpoints)
+    -> boost::asio::ip::tcp::endpoint {
+  boost::asio::io_context context;
+  std::optional<boost::asio::ip::tcp::endpoint> fastest_endpoint;
+  std::optional<std::chrono::steady_clock::duration> min_rtt;
+
+  for (auto const& endpoint : endpoints) {
+    try {
+      boost::asio::ip::tcp::socket probe(context);
+      probe.open(endpoint.protocol());
+
+      auto const started_at = std::chrono::steady_clock::now();
+      probe.connect(endpoint);
+      auto const rtt = std::chrono::steady_clock::now() - started_at;
+
+      if (!min_rtt || rtt < *min_rtt) {
+        min_rtt = rtt;
+        fastest_endpoint = endpoint;
+      }
+    } catch (boost::system::system_error const&) {
+      continue;
+    }
+  }
+
+  if (!fastest_endpoint) {
+    throw std::runtime_error("failed to connect to any resolved IPv4 endpoint");
+  }
+  return *fastest_endpoint;
+}
+
 [[nodiscard]] [[gnu::cold]] inline auto make_socket(
     boost::asio::ip::tcp::endpoint const& endpoint) -> int {
   sockaddr_in address{};
@@ -223,6 +255,15 @@ enum class IoStatus {
   auto const socket = ::socket(AF_INET, SOCK_STREAM, 0);
   if (socket < 0) {
     throw std::runtime_error("socket(): " + std::string(std::strerror(errno)));
+  }
+
+  timeval const timeout{.tv_sec = 5, .tv_usec = 0};
+  if (::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) <
+      0) {
+    auto const message =
+        "setsockopt(SO_RCVTIMEO): " + std::string(std::strerror(errno));
+    ::close(socket);
+    throw std::runtime_error(message);
   }
 
   if (::connect(socket, reinterpret_cast<sockaddr const*>(&address),
@@ -274,6 +315,9 @@ enum class IoStatus {
   if (errno == EINTR) {
     return IoStatus::interrupted;
   }
+  if (errno == EAGAIN || errno == EWOULDBLOCK) {
+    return IoStatus::timeout;
+  }
   runtime.failure = Failure::receive_failed;
   runtime.running = false;
   return IoStatus::error;
@@ -290,7 +334,8 @@ enum class IoStatus {
 
 [[gnu::cold]] inline auto initialize(Connection& connection,
                                      Runtime& runtime) -> void {
-  connection.socket = make_socket(resolve(host, port).front());
+  auto const endpoints = resolve(host, port);
+  connection.socket = make_socket(select_fastest_endpoint(endpoints));
   connection.rng = std::make_shared<Botan::AutoSeeded_RNG>();
   connection.callbacks =
       std::make_shared<Callbacks>(connection.socket, runtime);
@@ -304,7 +349,8 @@ enum class IoStatus {
 
   while (!connection.client->is_active()) {
     auto const status = receive_tls_once(connection, runtime);
-    if (status == IoStatus::closed || status == IoStatus::error) {
+    if (status == IoStatus::closed || status == IoStatus::error ||
+        status == IoStatus::timeout) {
       throw std::runtime_error("TLS handshake failed while receiving data");
     }
   }

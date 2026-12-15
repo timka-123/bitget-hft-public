@@ -5,8 +5,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -16,23 +19,73 @@ namespace {
 
 using namespace std::chrono_literals;
 
+constexpr std::size_t sample_target = 2000;
+
+struct Sample final {
+  std::chrono::nanoseconds::rep timestamp_ns;
+  std::string json;
+};
+
+[[nodiscard]] auto now_ns() -> std::chrono::nanoseconds::rep {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+auto save_samples(std::vector<Sample> const& samples) -> void {
+  std::ofstream out("cpp.jsonl", std::ios::binary | std::ios::trunc);
+  if (!out) {
+    throw std::runtime_error("cannot open cpp.jsonl");
+  }
+
+  for (auto const& sample : samples) {
+    out << "{\"timestamp_ns\":" << sample.timestamp_ns
+        << ",\"frame\":" << sample.json << "}\n";
+  }
+
+  out.close();
+  if (!out) {
+    throw std::runtime_error("failed to write cpp.jsonl");
+  }
+}
+
 struct FrameHandler final {
   bitget::Connection& connection;
   bitget::Runtime& runtime;
+  std::vector<Sample>& samples;
 
   auto operator()(ws::Opcode opcode, unsigned char const* payload,
                   std::size_t payload_size) -> void {
-    std::string_view const message(reinterpret_cast<char const*>(payload),
-                                   payload_size);
-
     if (opcode == ws::Opcode::text_frame) {
+      auto const received_at = now_ns();
+
+      if (samples.size() >= sample_target) {
+        return;
+      }
+
+      std::string_view const message(reinterpret_cast<char const*>(payload),
+                                     payload_size);
+
       if (message == "ping") {
         bitget::send_ws_frame(connection, 0x1, "pong");
-      } else if (message != "pong") {
-        ++runtime.text_messages;
+        return;
+      }
+
+      auto const first = message.find_first_not_of(" \t\r\n");
+      if (first == std::string_view::npos || message[first] != '{') {
+        return;
+      }
+
+      samples.push_back({received_at, std::string(message)});
+
+      if (samples.size() >= sample_target) {
+        runtime.running = false;
       }
       return;
     }
+
+    std::string_view const message(reinterpret_cast<char const*>(payload),
+                                   payload_size);
 
     if (opcode == ws::Opcode::ping_frame) {
       bitget::send_ws_frame(connection, 0xA, message);
@@ -78,9 +131,10 @@ enum class RunStatus {
 }
 
 [[nodiscard]] auto run(bitget::Connection& connection,
-                       bitget::Runtime& runtime) -> RunStatus {
+                       bitget::Runtime& runtime,
+                       std::vector<Sample>& samples) -> RunStatus {
   std::vector<unsigned char> scratch(bitget::ring_capacity);
-  FrameHandler handler{connection, runtime};
+  FrameHandler handler{connection, runtime, samples};
   FrameParser parser{handler};
 
   if (!process_available_frames(runtime, parser, scratch)) {
@@ -158,6 +212,8 @@ enum class RunStatus {
 int main() {
   bitget::Runtime runtime;
   bitget::Connection connection;
+  std::vector<Sample> samples;
+  samples.reserve(sample_target);
 
   try {
     bitget::initialize(connection, runtime);
@@ -166,7 +222,7 @@ int main() {
     bitget::verify_subscription(connection, runtime);
 
     std::cout << "Bitget WebSocket connected; subscription verified\n";
-    auto const status = run(connection, runtime);
+    auto const status = run(connection, runtime, samples);
 
     if (status != RunStatus::stopped) {
       std::cerr << run_status_message(status) << ": "
@@ -174,7 +230,13 @@ int main() {
       return EXIT_FAILURE;
     }
 
-    std::cout << "Processed text frames: " << runtime.text_messages << '\n';
+    save_samples(samples);
+    std::cout << "Saved " << samples.size() << " records to cpp.jsonl\n";
+
+    if (samples.size() < sample_target) {
+      std::cerr << "capture stopped before reaching the sample target\n";
+      return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
   } catch (std::exception const& exception) {
     std::cerr << "main: " << exception.what() << '\n';

@@ -35,7 +35,7 @@ async def test():
         
             messages.append((message, time.time_ns()))
         
-            if len(messages) >= 1000:
+            if len(messages) >= 2000:
                 break
 
     with open("python.websocket.data", "w", encoding = "utf-8") as stream :

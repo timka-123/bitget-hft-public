@@ -39,6 +39,8 @@ target_link_libraries(emulator_ring_buffer PRIVATE frame_handler ring_buffer Thr
 target_compile_options(emulator_ring_buffer PRIVATE -O3)
 target_compile_definitions(emulator_ring_buffer PRIVATE BITGET_DATA_FILE="${BITGET_DATA_PATH}")
 
+# Микробенчмарк - убрали из теста
+
 # Тесты.
 include(CTest)
 
